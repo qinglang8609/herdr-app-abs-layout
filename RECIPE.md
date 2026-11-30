@@ -67,6 +67,9 @@ mod 之间不跨目录 import，改一处要改两处）：
 | 主按钮 | 高 28 px 14 圆角 7 实心 | solid / solid_foreground | 透明度 0.82，**不换底色** |
 | 危险按钮 | 同主按钮 | ansi1 | 同上；回车 = 取消，必须鼠标点 |
 | 弹窗高度 | 不传，按内容撑 | | |
+| 点框外 | 关窗（默认行为，不要写 `modal: true`） | | |
+
+两个例外：`abs-detail` 的编辑器视图和 `files-mine` 的文件查看器要留 `modal: true`，否则点一下就把未保存的改动丢了；它们自己接 `on_mouse_down_out`，有改动先问保存/不保存。
 
 ## How it behaves
 
