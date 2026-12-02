@@ -225,6 +225,10 @@ exec("sh", ["-c", `cd "${dir}" 2>/dev/null || exit 0; [ -d .brain ] || abs init 
 **远程打开编辑器要查 ssh 别名。** 空间的 `machine` 是显示名，用户改过就可能和 ssh 的 `Host`
 不一样（`MACOS` 改成 `macos`），而 ssh 对大小写敏感。所以打开远程编辑器时用一条 `sh` 内联
 `awk` 去 `~/.ssh/config` 里大小写无关地找真名，找到再开。别直接拿 `machine` 当主机名。
+两边都得转小写再比：只转 config 那侧，机器名写成 `MACOS` 就永远匹配不上，
+代码会退回拿机器名硬连，VS Code 只回一句「无法解析主机名」。查不到就别硬连，通知里直说没这个 Host。
+Zed 的地址是 `ssh://<Host><路径>`，路径别套单引号 —— 单引号在双引号里是字面量，
+Zed 会把它当成路径的一部分（拼成 `ssh://MACOS'/root/x'`）。
 
 **`spin()` 必须直接作用在 `svg` 上。** 把 svg 套进一层 `div` 容器再定位，`spin()` 就不驱动它了 —— 只画出静止的弧，看不出在转。要写成
 `dot.child(svg(...).absolute().top(-2).left(-2).text_color(t.working).spin(900))`，svg 自己带定位。
