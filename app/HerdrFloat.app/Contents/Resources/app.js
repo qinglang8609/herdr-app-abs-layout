@@ -562,7 +562,7 @@
     workspaceAnchor = anchor || workspaceBtn;
     popoverOpen = true;
     workspacePopover.hidden = false;
-    positionPopoverAbove(workspacePopover, workspaceAnchor, 202);
+    positionPopoverAbove(workspacePopover, workspaceAnchor, 0, 180);
     workspaceBtn.setAttribute('aria-expanded', 'true');
     if (startWorkspaceBtn) startWorkspaceBtn.setAttribute('aria-expanded', 'true');
     renderSpaces();
@@ -614,7 +614,8 @@
   }
 
   // 弹出菜单统一贴着触发按钮：同宽、正上方、以按钮中心为缩放原点。
-  function positionPopoverAbove(popover, trigger, minWidth = 40) {
+  // minWidth > 0：宽度取「不小于 minWidth 和按钮宽」；minWidth = 0：宽度跟着内容走，最窄不小于按钮，最宽不超过 maxWidth，再长的文字省略。
+  function positionPopoverAbove(popover, trigger, minWidth = 40, maxWidth = 320) {
     if (!popover || !trigger) return;
     // 页面整体缩放后，量到的是真实像素，写进 style 的却是缩放后的页面坐标：先除以缩放倍数，位置才对得上。
     const z = parseFloat(document.body.style.zoom) || 1;
@@ -623,13 +624,21 @@
     const gap = 6;
     const vw = window.innerWidth / z;
     const vh = window.innerHeight / z;
-    const width = Math.max(minWidth, Math.round(r.width));
+    if (minWidth > 0) {
+      popover.style.width = Math.max(minWidth, Math.round(r.width)) + 'px';
+      popover.style.minWidth = '';
+      popover.style.maxWidth = '';
+    } else {
+      popover.style.width = 'max-content';
+      popover.style.minWidth = Math.round(r.width) + 'px';
+      popover.style.maxWidth = Math.max(Math.round(r.width), Math.min(maxWidth, vw - 8)) + 'px';
+    }
+    const width = popover.getBoundingClientRect().width / z;
     let left = Math.round(r.left);
     if (left + width > vw - 4) left = Math.max(4, vw - 4 - width);
     if (left < 4) left = 4;
     popover.style.left = left + 'px';
     popover.style.right = 'auto';
-    popover.style.width = width + 'px';
     popover.style.bottom = Math.round(vh - r.top + gap) + 'px';
     popover.style.top = 'auto';
     popover.style.marginLeft = '0';
@@ -806,7 +815,7 @@
     lastMetaOptionsKey = '';
     metaAnchor = trigger || (kind === 'model' ? modelBtn : thinkingBtn);
     metaPopover.hidden = false;
-    positionPopoverAbove(metaPopover, metaAnchor, 200);
+    positionPopoverAbove(metaPopover, metaAnchor, 0, 160);
     metaPopover.classList.toggle('start', isStartMode());
     modelBtn.setAttribute('aria-expanded', kind === 'model' ? 'true' : 'false');
     thinkingBtn.setAttribute('aria-expanded', kind === 'thinking' ? 'true' : 'false');
@@ -3307,17 +3316,19 @@
   if (window.ResizeObserver) {
     new ResizeObserver(() => updateMinimap()).observe(messagesEl);
   }
-  // 窗口拖大时整体等比放大（文字、间距、框一起变）：按默认大小 450×410 算宽、高两个比例取小的，最大 1.5 倍。
+  // 窗口拖大时整体等比放大（文字、间距、框一起变）：按默认大小 450×410 算宽、高两个比例取小的，
+  // 放大得比窗口慢一些（窗口翻一倍，内容只涨五成），最大 1.15 倍。
   // 这是 WebKit 的标准缩放，鼠标坐标不缩放，拖动窗口的坐标换算不用改。
   function applyUiScale() {
-    const s = Math.max(1, Math.min(window.innerWidth / 450, window.innerHeight / 410, 1.5));
+    const ratio = Math.min(window.innerWidth / 450, window.innerHeight / 410);
+    const s = Math.max(1, Math.min(1 + (ratio - 1) * 0.5, 1.15));
     document.body.style.zoom = String(Math.round(s * 100) / 100);
   }
   applyUiScale();
   window.addEventListener('resize', () => {
     applyUiScale();
-    if (popoverOpen) positionPopoverAbove(workspacePopover, workspaceAnchor, 202);
-    if (metaOpen) positionPopoverAbove(metaPopover, metaAnchor, 200);
+    if (popoverOpen) positionPopoverAbove(workspacePopover, workspaceAnchor, 0, 180);
+    if (metaOpen) positionPopoverAbove(metaPopover, metaAnchor, 0, 160);
   });
 
   if (newMsgBtn) {
