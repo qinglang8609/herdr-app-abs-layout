@@ -1772,7 +1772,7 @@ body.start-mode .composer {
   border-radius: var(--radius-panel);
   background: var(--panel);
   border: 1px solid var(--line);
-  animation: pop-up 0.16s ease-out;
+  animation: drawer-up 0.16s ease-out;
 }
 
 .workspace-popover {
@@ -1797,7 +1797,7 @@ body.start-mode .composer {
   background: var(--panel);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
   z-index: 22;
-  animation: pop-up 0.16s ease-out;
+  animation: drawer-up 0.16s ease-out;
 }
 
 .todo-head {
@@ -1994,6 +1994,12 @@ body.start-mode .composer {
 
 @keyframes pop-up {
   from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 工作区/模型/思考强度这三个菜单：从按钮上方轻轻向上浮现，不盖住按钮。 */
+@keyframes drawer-up {
+  from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
 }
 

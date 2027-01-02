@@ -634,9 +634,9 @@
       popover.style.maxWidth = Math.max(Math.round(r.width), Math.min(maxWidth, vw - 8)) + 'px';
     }
     const width = popover.getBoundingClientRect().width / z;
-    let left = Math.round(r.left);
-    if (left + width > vw - 4) left = Math.max(4, vw - 4 - width);
-    if (left < 4) left = 4;
+    // 抽屉式贴着按钮：按钮在右半边的，菜单右边缘对齐按钮右边缘（往左拉开）；在左半边的，左边缘对齐。
+    let left = r.left + r.width / 2 > vw / 2 ? Math.round(r.left + r.width - width) : Math.round(r.left);
+    left = Math.max(4, Math.min(left, vw - 4 - width));
     popover.style.left = left + 'px';
     popover.style.right = 'auto';
     popover.style.bottom = Math.round(vh - r.top + gap) + 'px';
@@ -645,7 +645,14 @@
     popover.style.transformOrigin = `${Math.round(r.left + r.width / 2 - left)}px 100%`;
   }
 
+  // 先画内容再算位置：菜单宽度跟着内容走，内容换了宽度就变，必须画完再定位，
+  // 否则会按上一次打开的那个菜单的宽度来摆（思考强度菜单偏到左边就是这么来的）。
   function renderMetaOptions() {
+    renderMetaOptionsContent();
+    if (metaOpen && metaAnchor) positionPopoverAbove(metaPopover, metaAnchor, 0, 160);
+  }
+
+  function renderMetaOptionsContent() {
     const c = currentChatObj();
     const space = selectedSpace();
     if (!c || !metaOpen || !space) return;
@@ -815,7 +822,6 @@
     lastMetaOptionsKey = '';
     metaAnchor = trigger || (kind === 'model' ? modelBtn : thinkingBtn);
     metaPopover.hidden = false;
-    positionPopoverAbove(metaPopover, metaAnchor, 0, 160);
     metaPopover.classList.toggle('start', isStartMode());
     modelBtn.setAttribute('aria-expanded', kind === 'model' ? 'true' : 'false');
     thinkingBtn.setAttribute('aria-expanded', kind === 'thinking' ? 'true' : 'false');
