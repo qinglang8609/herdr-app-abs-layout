@@ -1771,7 +1771,13 @@
     return el('span', '', glyphFor(app)).outerHTML;
   }
 
+  // 同 renderMetaOptions：先画列表再按实际宽度定位，否则列表内容变了还会按上一次的宽度摆。
   function renderSpaces() {
+    renderSpacesContent();
+    if (popoverOpen && workspaceAnchor) positionPopoverAbove(workspacePopover, workspaceAnchor, 0, 180);
+  }
+
+  function renderSpacesContent() {
     if (!state) return;
     const container = document.getElementById('spaces');
     const key = JSON.stringify([state.spaces, state.machines, state.selectedSpaceId, ackedDone, [...collapsedMachines]]);

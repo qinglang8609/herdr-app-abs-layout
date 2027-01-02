@@ -768,6 +768,7 @@ final class DialogAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageH
                     for ch in "sh pilaunch" { keys.append(ch == " " ? "space" : String(ch)) }
                     keys.append("enter")
                     let result = runProcess(self.backend.hc, keys, timeout: 15)
+                    if result.code != 0 { self.backend.removeLaunchScript(cwd: cwd, machine: machine) }
                     finish(result.code, result.out, result.err)
                     return
                 }

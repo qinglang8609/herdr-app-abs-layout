@@ -261,6 +261,16 @@ final class Backend {
         return ((try? Data(script.utf8).write(to: URL(fileURLWithPath: cwd + "/" + name))) != nil)
     }
 
+    // 按键敲命令没成功时把启动脚本删掉，别让它（里面有用户输入的文字）留在项目目录里。
+    func removeLaunchScript(cwd: String, machine: String?) {
+        let path = cwd + "/pilaunch"
+        if let machine = machine, !machine.isEmpty {
+            _ = runProcess(hc, ["exec", "--on", machine, "rm -f " + shellQuote(path)], timeout: 8)
+        } else {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+    }
+
     private func foregroundCwd(terminal: String, fallback: String) -> String {
         if let cached = cwdCache[terminal], Date().timeIntervalSince(cached.at) < 5 {
             return cached.cwd
