@@ -16,6 +16,8 @@ struct SpaceDTO: Codable, Equatable {
     let terminal: String?
     let status: String?
     let iconSvg: String?
+    // 选中标签页里没在跑 AI 的终端：工作区没有 pi 时，在这个终端里启动，不另开标签页。
+    var shell: String? = nil
 }
 
 struct StateDTO: Codable {
@@ -37,6 +39,23 @@ struct ToolCallDTO: Codable, Equatable {
     let output: String
     let image: String?
     var hasImage: Bool = false
+}
+
+extension ToolCallDTO {
+    // 远程解析脚本（parse_session.js）输出的工具对象没有 hasImage、image 等字段：缺了就按默认值，
+    // 别让整段会话解码失败（之前就是这里失败后被兑底成空会话，远程工作区显示「没有对话」）。
+    // 写在 extension 里，结构体自己的逐字段构造函数还能用。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        output = try c.decodeIfPresent(String.self, forKey: .output) ?? ""
+        image = try c.decodeIfPresent(String.self, forKey: .image)
+        hasImage = try c.decodeIfPresent(Bool.self, forKey: .hasImage) ?? false
+    }
 }
 
 struct ChatBlockDTO: Codable, Equatable {
@@ -217,11 +236,18 @@ enum Logic {
             let folder = raw["folder"] as? String
             let active = raw["active"] as? Bool ?? false
             var agents: [AgentDTO] = []
+            var shell: String?
             if let tabs = raw["tabs"] as? [[String: Any]] {
                 for tab in tabs {
                     guard let terminals = tab["terminals"] as? [[String: Any]] else { continue }
                     for terminal in terminals {
                         let address = terminal["terminal"] as? String ?? ""
+                        let isAgent = terminal["status"] is String
+                        // 只要选中标签页里的第一个空壳终端；没有标 active 的旧版本按第一个标签页算。
+                        if !isAgent, shell == nil, !address.isEmpty,
+                           (tab["active"] as? Bool ?? false) || !(tabs.contains { ($0["active"] as? Bool ?? false) }) {
+                            shell = address
+                        }
                         func collect(_ item: [String: Any]) {
                             if let status = item["status"] as? String {
                                 let app = item["app"] as? String ?? "agent"
@@ -239,7 +265,7 @@ enum Logic {
             let preferred = agents.first(where: { $0.status == "working" }) ?? agents.first
             spaces.append(SpaceDTO(id: id, name: name, machine: machine, folder: folder, active: active,
                                    agents: agents, terminal: preferred?.terminal, status: preferred?.status,
-                                   iconSvg: nil))
+                                   iconSvg: nil, shell: shell))
         }
         return (spaces, workingCount)
     }
@@ -270,6 +296,13 @@ enum Logic {
             }
         }
         return (cwds, machines, working)
+    }
+
+    // 在空壳终端里启动 pi 的脚本：用 sh 跑，先删掉自己，再把 pi 当子进程起来（不能 exec：
+    // exec 的话 pi 一退出整个终端就结束，标签页也跟着没了）。
+    static func piLaunchScript(argv: [String], text: String) -> String {
+        let quoted = (argv + ["--", text]).map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
+        return "#!/bin/sh\nrm -f -- \"$0\"\n" + quoted + "\n"
     }
 
     static func piSlug(forCwd cwd: String) -> String {
@@ -871,14 +904,16 @@ enum Logic {
         }
 
         let herdr = """
-        {"spaces":[{"id":"a","name":"local","machine":null,"active":true,"tabs":[{"terminals":[{"terminal":"t1","status":"working","app":"pi","sub_agents":[]}]}]},{"id":"b","name":"remote","machine":"fnos","active":false,"tabs":[{"terminals":[{"terminal":"fnos/t3","status":"idle","app":"pi","sub_agents":[{"status":"working","app":"pi"}]}]}]}]}
+        {"spaces":[{"id":"a","name":"local","machine":null,"active":true,"tabs":[{"terminals":[{"terminal":"t1","status":"working","app":"pi","sub_agents":[]}]}]},{"id":"b","name":"remote","machine":"fnos","active":false,"tabs":[{"terminals":[{"terminal":"fnos/t3","status":"idle","app":"pi","sub_agents":[{"status":"working","app":"pi"}]}]}]},{"id":"c","name":"empty","machine":null,"active":false,"tabs":[{"name":"1","active":false,"terminals":[{"terminal":"t8","status":null}]},{"name":"2","active":true,"terminals":[{"terminal":"t9","status":null}]}]}]}
         """
         if let parsed = try? parseHerdrLs(Data(herdr.utf8)) {
             check(parsed.workingCount == 2, "counts working terminals and sub_agents")
-            check(parsed.spaces.count == 2, "keeps both spaces")
+            check(parsed.spaces.count == 3, "keeps all spaces")
             check(parsed.spaces[1].machine == "fnos", "keeps machine")
             check(parsed.spaces[1].status == "working", "prefers working agent status")
             check(parsed.spaces[1].agents.count == 2, "collects sub_agents as agents")
+            check(parsed.spaces[2].terminal == nil && parsed.spaces[2].shell == "t9", "a space without pi keeps the selected tab's shell terminal")
+            check(parsed.spaces[0].shell == nil, "a space with pi has no shell terminal")
         } else {
             check(false, "parses herdr-app ls")
         }
@@ -989,6 +1024,11 @@ enum Logic {
                                           answers: [["questionIndex": 0, "optionIndexes": [0], "text": "补充"]],
                                           questions: [["multiSelect": true, "optionCount": 2]], cancel: false)
         check(stepMultiCustom.steps == [["keys", "t1", "1"], ["keys", "t1", "3"], ["send", "--force", "t1", "补充"]], "multi custom steps")
+
+        // 启动脚本：先自删，再起 pi；文字里的单引号要能原样传到 pi。
+        let launch = piLaunchScript(argv: ["pi", "--model", "glm/5.4"], text: "it's a test")
+        check(launch.hasPrefix("#!/bin/sh\nrm -f -- \"$0\"\n'pi' '--model' 'glm/5.4' '--' 'it'\\''s a test'\n"), "pi launch script quotes argv and text")
+        check(!launch.contains("exec "), "pi launch script keeps the shell alive")
 
         print(ok ? "selftest ok" : "selftest failed")
         return ok

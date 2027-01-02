@@ -697,10 +697,7 @@ final class DialogAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageH
                 lastChat = nil
                 lastChatJSON = nil
                 pushState()
-                let herdrApp = backend.herdrApp
-                actionQueue.async {
-                    _ = runProcess(herdrApp, ["do", "space.select", "--id", id], timeout: 8)
-                }
+                // 只改浮窗自己看的工作区，不调 space.select：切一下浮窗不该把 Herdr 主界面也切过去。
                 requestChat()
             }
         case "dragStart":
@@ -734,6 +731,8 @@ final class DialogAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageH
             let thinking = body["thinking"] as? String ?? ""
             let spaceId = space.id
             let folder = space.folder ?? ""
+            let shell = space.shell ?? ""
+            let machine = space.machine ?? ""
             let herdrApp = backend.herdrApp
             actionQueue.async { [weak self] in
                 guard let self = self else { return }
@@ -746,23 +745,38 @@ final class DialogAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageH
                     argv.append("--thinking")
                     argv.append(thinking)
                 }
+                let finish: (Int32, Data, Data) -> Void = { code, out, err in
+                    let ok = code == 0
+                    var message = ""
+                    if !ok {
+                        let raw = err.isEmpty ? out : err
+                        let detail = firstLine(String(decoding: raw, as: UTF8.self))
+                        message = detail.isEmpty ? "启动 pi 失败（退出码 \(code)）" : detail
+                    }
+                    let json = Logic.encodeJSON(StartResultDTO(ok: ok, error: message))
+                    DispatchQueue.main.async {
+                        self.evaluate("if (window.onStartResult) window.onStartResult(\(json));")
+                        if ok { self.pollState() }
+                    }
+                }
+                // 工作区里已经选着一个空壳终端：就在它里面启动 pi，不另开标签页。
+                // 做法是往终端目录放一个启动脚本，再用按键敲「sh pilaunch」。不能用 hc send：它会给文字加 <hc> 标签。
+                // 前台不是普通 shell（正在跑别的程序）或脚本放不进去，就退回开新标签页。
+                if !shell.isEmpty, let cwd = self.backend.shellTerminal(shell),
+                   self.backend.putLaunchScript(Logic.piLaunchScript(argv: argv, text: text), cwd: cwd, machine: machine) {
+                    var keys = ["keys", shell]
+                    for ch in "sh pilaunch" { keys.append(ch == " " ? "space" : String(ch)) }
+                    keys.append("enter")
+                    let result = runProcess(self.backend.hc, keys, timeout: 15)
+                    finish(result.code, result.out, result.err)
+                    return
+                }
                 let argvJSON = Logic.encodeJSON(argv)
                 var args = ["do", "tab.new", "--space", spaceId, "--name", "pi",
                             "--argv", argvJSON, "--task", text]
                 if !folder.isEmpty { args.append(contentsOf: ["--folder", folder]) }
                 let result = runProcess(herdrApp, args, timeout: 20)
-                let ok = result.code == 0
-                var message = ""
-                if !ok {
-                    let raw = result.err.isEmpty ? result.out : result.err
-                    let detail = firstLine(String(decoding: raw, as: UTF8.self))
-                    message = detail.isEmpty ? "启动 pi 失败（退出码 \(result.code)）" : detail
-                }
-                let json = Logic.encodeJSON(StartResultDTO(ok: ok, error: message))
-                DispatchQueue.main.async {
-                    self.evaluate("if (window.onStartResult) window.onStartResult(\(json));")
-                    if ok { self.pollState() }
-                }
+                finish(result.code, result.out, result.err)
             }
         case "loadDrafts":
             let drafts = (defaults?.dictionary(forKey: "inputDrafts") as? [String: String]) ?? [:]

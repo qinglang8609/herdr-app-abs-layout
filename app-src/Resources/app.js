@@ -616,10 +616,13 @@
   // 弹出菜单统一贴着触发按钮：同宽、正上方、以按钮中心为缩放原点。
   function positionPopoverAbove(popover, trigger, minWidth = 40) {
     if (!popover || !trigger) return;
-    const r = trigger.getBoundingClientRect();
+    // 页面整体缩放后，量到的是真实像素，写进 style 的却是缩放后的页面坐标：先除以缩放倍数，位置才对得上。
+    const z = parseFloat(document.body.style.zoom) || 1;
+    const r0 = trigger.getBoundingClientRect();
+    const r = { left: r0.left / z, width: r0.width / z, top: r0.top / z };
     const gap = 6;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const vw = window.innerWidth / z;
+    const vh = window.innerHeight / z;
     const width = Math.max(minWidth, Math.round(r.width));
     let left = Math.round(r.left);
     if (left + width > vw - 4) left = Math.max(4, vw - 4 - width);
@@ -1575,10 +1578,12 @@
     minimapPopover.textContent = text;
     minimapPopover.hidden = false;
     const wrap = minimapPopover.parentElement;
+    // 同 positionPopoverAbove：量到的是真实像素，写入 style 前先除以页面缩放倍数。
+    const z = parseFloat(document.body.style.zoom) || 1;
     const wrapRect = wrap.getBoundingClientRect();
     const markerRect = marker.getBoundingClientRect();
-    let top = markerRect.top - wrapRect.top - 6;
-    const maxTop = wrapRect.height - minimapPopover.offsetHeight - 6;
+    let top = (markerRect.top - wrapRect.top) / z - 6;
+    const maxTop = wrapRect.height / z - minimapPopover.offsetHeight - 6;
     top = Math.max(6, Math.min(top, Math.max(6, maxTop)));
     minimapPopover.style.top = top + 'px';
   }
@@ -3302,7 +3307,15 @@
   if (window.ResizeObserver) {
     new ResizeObserver(() => updateMinimap()).observe(messagesEl);
   }
+  // 窗口拖大时整体等比放大（文字、间距、框一起变）：按默认大小 450×410 算宽、高两个比例取小的，最大 1.5 倍。
+  // 这是 WebKit 的标准缩放，鼠标坐标不缩放，拖动窗口的坐标换算不用改。
+  function applyUiScale() {
+    const s = Math.max(1, Math.min(window.innerWidth / 450, window.innerHeight / 410, 1.5));
+    document.body.style.zoom = String(Math.round(s * 100) / 100);
+  }
+  applyUiScale();
   window.addEventListener('resize', () => {
+    applyUiScale();
     if (popoverOpen) positionPopoverAbove(workspacePopover, workspaceAnchor, 202);
     if (metaOpen) positionPopoverAbove(metaPopover, metaAnchor, 200);
   });

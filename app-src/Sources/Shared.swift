@@ -220,7 +220,7 @@ final class Backend {
                 spaces = parsed.spaces.map { sp in
                     SpaceDTO(id: sp.id, name: sp.name, machine: sp.machine, folder: sp.folder, active: sp.active,
                              agents: sp.agents, terminal: sp.terminal, status: sp.status,
-                             iconSvg: icons[sp.id] ?? autoSpaceIconSvg(sp.id))
+                             iconSvg: icons[sp.id] ?? autoSpaceIconSvg(sp.id), shell: sp.shell)
                 }
                 workingCount = parsed.workingCount
             } catch let err {
@@ -236,6 +236,29 @@ final class Backend {
         }
         return StateSnapshot(spaces: spaces, machines: hcParsed.machines, cwds: hcParsed.cwds,
                              working: workingCount > 0, workingCount: workingCount, error: error)
+    }
+
+    // 这个终端的前台是不是一个空壳 shell（可以往里敲命令启动 pi）：是就返回它所在的目录，拿不准一律当不是。
+    func shellTerminal(_ terminal: String) -> String? {
+        let result = runProcess(hc, ["get", terminal, "--json"], timeout: 8)
+        guard result.code == 0,
+              let object = try? JSONSerialization.jsonObject(with: result.out) as? [String: Any],
+              let foreground = object["foreground"] as? [String: Any],
+              let name = foreground["name"] as? String,
+              ["zsh", "bash", "fish", "sh", "dash", "nu", "cmd", "powershell", "pwsh"].contains(name.lowercased()),
+              let cwd = foreground["cwd"] as? String, cwd.hasPrefix("/") else { return nil }
+        return cwd
+    }
+
+    // 把启动脚本放到那个终端的目录里。本机直接写；远程机器用 hc exec 配 heredoc 写（远程不让传文件，
+    // heredoc 是实测能通的方式）。脚本名只用字母，因为下一步要用按键一个一个敲出来。
+    func putLaunchScript(_ script: String, cwd: String, machine: String?) -> Bool {
+        let name = "pilaunch"
+        if let machine = machine, !machine.isEmpty {
+            let command = "cat > " + shellQuote(cwd + "/" + name) + " <<'HERDR_PI_LAUNCH'\n" + script + "HERDR_PI_LAUNCH"
+            return runProcess(hc, ["exec", "--on", machine, command], timeout: 8).code == 0
+        }
+        return ((try? Data(script.utf8).write(to: URL(fileURLWithPath: cwd + "/" + name))) != nil)
     }
 
     private func foregroundCwd(terminal: String, fallback: String) -> String {
@@ -842,8 +865,11 @@ final class Backend {
         }
         let sig = String(firstLine[firstLine.index(firstLine.startIndex, offsetBy: 4)..<spaceIndex])
         let path = String(firstLine[firstLine.index(after: spaceIndex)...])
-        let session = (try? JSONDecoder().decode(PiSessionDTO.self, from: Data(restData)))
-            ?? PiSessionDTO(messages: [], questionnaires: [])
+        guard let session = try? JSONDecoder().decode(PiSessionDTO.self, from: Data(restData)) else {
+            // 解码失败必须说出来：以前这里静默兑底成空会话，界面上显示「没有对话」，看不出是解码坏了。
+            return ChatDTO(spaceId: spaceId, terminal: terminal, status: status, messages: [], questionnaires: [],
+                           error: "读远程会话失败：解析结果的格式和本地对不上（\(path)）")
+        }
         remoteCache[cacheId] = RemoteCacheEntry(sig: sig, session: session)
         remoteSigCache[cacheId] = (sig, path)
         if remoteCache.count > 32 {

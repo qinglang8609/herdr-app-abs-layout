@@ -489,6 +489,10 @@
   let starting = false;
   let drafts = {};
   let liveStream = null;
+  const toolImages = new Map(); // 工具结果里的图片，按工具调用编号取（展开时才向 Swift 要）
+  const pendingToolImages = new Map();
+  let commandSeq = 0; // 切换模型/思考强度的序号，用来把结果对回发起的那一次
+  let pendingCommand = null;
   let liveGhost = null; // 实时流刚结束时的最后内容，等会话文件里的正式消息到了再换下
   let liveGhostUntil = 0;
   let ackedDone = {};
@@ -612,10 +616,13 @@
   // 弹出菜单统一贴着触发按钮：同宽、正上方、以按钮中心为缩放原点。
   function positionPopoverAbove(popover, trigger, minWidth = 40) {
     if (!popover || !trigger) return;
-    const r = trigger.getBoundingClientRect();
+    // 页面整体缩放后，量到的是真实像素，写进 style 的却是缩放后的页面坐标：先除以缩放倍数，位置才对得上。
+    const z = parseFloat(document.body.style.zoom) || 1;
+    const r0 = trigger.getBoundingClientRect();
+    const r = { left: r0.left / z, width: r0.width / z, top: r0.top / z };
     const gap = 6;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const vw = window.innerWidth / z;
+    const vh = window.innerHeight / z;
     const width = Math.max(minWidth, Math.round(r.width));
     let left = Math.round(r.left);
     if (left + width > vw - 4) left = Math.max(4, vw - 4 - width);
@@ -668,13 +675,16 @@
             renderMeta();
           } else {
             // 先在界面上立即显示所选模型，再通知终端；会话文件刷新回来后以真实值为准。
-            if (chat && chat.spaceId === space.id) {
+            const prev = chat && chat.spaceId === space.id ? { model: chat.model, provider: chat.modelProvider, thinking: chat.thinking } : null;
+            if (prev) {
               chat.model = m.id;
               chat.modelProvider = m.provider;
               lastMetaOptionsKey = '';
               renderMeta();
             }
-            post({ type: 'setModel', terminal: space.terminal, provider: m.provider, id: m.id });
+            const commandId = ++commandSeq;
+            pendingCommand = { id: commandId, prev };
+            post({ type: 'setModel', terminal: space.terminal, provider: m.provider, id: m.id, commandId });
           }
         });
         metaOptionsEl.appendChild(row);
@@ -699,12 +709,15 @@
           renderMeta();
         } else {
           // 先在界面上立即显示所选强度，再通知终端；会话文件刷新回来后以真实值为准。
-          if (chat && chat.spaceId === space.id) {
+          const prev = chat && chat.spaceId === space.id ? { model: chat.model, provider: chat.modelProvider, thinking: chat.thinking } : null;
+          if (prev) {
             chat.thinking = level;
             lastMetaOptionsKey = '';
             renderMeta();
           }
-          post({ type: 'setThinking', terminal: space.terminal, level });
+          const commandId = ++commandSeq;
+          pendingCommand = { id: commandId, prev };
+          post({ type: 'setThinking', terminal: space.terminal, level, id: commandId });
         }
       });
       metaOptionsEl.appendChild(row);
@@ -1067,7 +1080,7 @@
       renderSuggest();
       return true;
     }
-    if (event.key === 'Tab' || (event.key === 'Enter' && !event.isComposing)) {
+    if (event.key === 'Tab' || (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229)) {
       event.preventDefault();
       applySuggest();
       return true;
@@ -1565,10 +1578,12 @@
     minimapPopover.textContent = text;
     minimapPopover.hidden = false;
     const wrap = minimapPopover.parentElement;
+    // 同 positionPopoverAbove：量到的是真实像素，写入 style 前先除以页面缩放倍数。
+    const z = parseFloat(document.body.style.zoom) || 1;
     const wrapRect = wrap.getBoundingClientRect();
     const markerRect = marker.getBoundingClientRect();
-    let top = markerRect.top - wrapRect.top - 6;
-    const maxTop = wrapRect.height - minimapPopover.offsetHeight - 6;
+    let top = (markerRect.top - wrapRect.top) / z - 6;
+    const maxTop = wrapRect.height / z - minimapPopover.offsetHeight - 6;
     top = Math.max(6, Math.min(top, Math.max(6, maxTop)));
     minimapPopover.style.top = top + 'px';
   }
@@ -2062,7 +2077,7 @@
         updateActions();
       });
       custom.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' && !event.isComposing) {
+        if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
           event.preventDefault();
           if (questions.length === 1) submitQuestionnaire(questionnaire.toolCallId);
         }
@@ -2295,6 +2310,7 @@
   function toggleableItem(key, head, body, caretHost, fill, defaultOpen = false) {
     const open = itemToggles.has(key) ? Boolean(itemToggles.get(key)) : Boolean(defaultOpen);
     const item = el('div', 'item' + (open ? ' open' : ''));
+    item.dataset.key = key;
     head.classList.add('item-head');
     head.type = 'button';
     head.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -2377,11 +2393,17 @@
       }
       const outSection = el('div', 'detail-section');
       outSection.appendChild(el('div', 'detail-title', state === 'error' ? '输出（出错）' : '输出'));
-      if (call.image) {
+      if (call.hasImage) {
         const img = el('img', 'detail-image');
-        img.src = call.image;
         img.alt = '读取的图片';
-        img.loading = 'lazy';
+        const cached = toolImages.get(call.id);
+        if (cached) {
+          img.src = cached;
+        } else {
+          // 图片数据不随刷新下发，展开到这里才向 Swift 要。
+          pendingToolImages.set(call.id, img);
+          post({ type: 'toolImage', toolCallId: call.id });
+        }
         outSection.appendChild(img);
       }
       if (call.output) {
@@ -2390,7 +2412,7 @@
         outSection.appendChild(pre);
       } else outSection.appendChild(el('div', 'item-empty', running ? '运行中…' : '没有输出'));
       body.appendChild(outSection);
-    }, Boolean(call.image));
+    }, Boolean(call.hasImage));
   }
 
   // PI-Desktop 的做法：连续的多个工具调用收成一行「执行了命令并搜索了代码」，点开才是逐条命令。
@@ -2474,6 +2496,30 @@
   // 过程组：连续的 thinking / 工具调用折成一条带用时的标题；正文不折，按原顺序单独成段。
   const expandBody = (body) => animateBodyHeight(body, true);
   const collapseBody = (body) => animateBodyHeight(body, false);
+
+  // 实时流里只有思考文本的那一段：文字每次都在变，原地改文字，不每次重建节点。
+  // 重建会产生大量垃圾，网页进程的内存会一直居高不下。
+  function updateProcessGroup(node, entry) {
+    const running = Boolean(entry.running);
+    node.classList.toggle('running', running);
+    const label = node.querySelector('.process-label');
+    if (label) {
+      label.textContent = running ? '思考中…' : '已思考';
+      label.classList.toggle('shimmer', running);
+    }
+    (entry.parts || []).forEach((part) => {
+      const item = node.querySelector(`[data-key="${part.key}"]`);
+      if (!item) return;
+      const desc = item.querySelector('.tool-row-desc');
+      if (desc) desc.textContent = visibleThinkingExcerpt(part.text);
+      const body = item.querySelector('.think-body');
+      if (body) {
+        body.textContent = '';
+        appendStreamingMarkdown(body, part.text || '', 'md:' + part.key);
+        if (body.classList.contains('live-body')) body.scrollTop = body.scrollHeight;
+      }
+    });
+  }
 
   function processGroupEl(entry, running) {
     const open = groupToggles.has(entry.key) ? groupToggles.get(entry.key) : running;
@@ -2782,10 +2828,13 @@
         const partsSig = parts.map((part) => part.type === 'thinking'
           ? 'k:' + part.key + ':' + (part.text || '').length
           : 't:' + (part.call.id || part.call.name) + ':' + part.call.state + ':' + (part.call.output || '').length).join('|');
+        // 签名：能原地更新的只看结构（运行中与否、几段思考），其余照旧把内容长度算进去。
+        const inPlace = Boolean(entry.live) && parts.length > 0 && parts.every((part) => part.type === 'thinking');
         items.push({
           key: entry.key,
-          sig: `${entry.running ? 1 : 0}:${entry.startTs || 0}:${entry.endTs || 0}:${partsSig}`,
+          sig: inPlace ? `${entry.running ? 1 : 0}:${parts.length}` : `${entry.running ? 1 : 0}:${entry.startTs || 0}:${entry.endTs || 0}:${partsSig}`,
           build: () => markEnter(processGroupEl(entry, entry.running), entry.key, false),
+          update: inPlace ? (node) => updateProcessGroup(node, entry) : undefined,
         });
       }
       const paintPending = (row, pending) => {
@@ -3087,6 +3136,34 @@
     renderedSpacesKey = '';
     renderSpaces();
   };
+  window.onToolImage = (payload) => {
+    if (!payload || !payload.toolCallId) return;
+    while (toolImages.size >= 8) toolImages.delete(toolImages.keys().next().value);
+    toolImages.set(payload.toolCallId, payload.image);
+    const img = pendingToolImages.get(payload.toolCallId);
+    if (img) { img.src = payload.image; pendingToolImages.delete(payload.toolCallId); }
+  };
+
+  // Swift 把切换模型/思考强度的结果送回来：失败就还原成原来的显示并提示。
+  window.onCommandResult = (result) => {
+    if (!result || !pendingCommand || result.id !== pendingCommand.id) return;
+    const prev = pendingCommand.prev;
+    pendingCommand = null;
+    if (result.ok) {
+      if (composerErrorEl.textContent.startsWith('切换')) composerErrorEl.hidden = true;
+    } else {
+      if (prev && chat) {
+        chat.model = prev.model;
+        chat.modelProvider = prev.provider;
+        chat.thinking = prev.thinking;
+      }
+      composerErrorEl.textContent = (result.kind === 'model' ? '切换模型失败：' : '切换思考强度失败：') + '终端没有响应，请到终端里切换';
+      composerErrorEl.hidden = false;
+    }
+    lastMetaOptionsKey = '';
+    renderMeta();
+  };
+
   window.onPinned = (pinned) => {
     if (!pinBtn) return;
     const on = Boolean(pinned);
@@ -3137,7 +3214,7 @@
     startInputEl.addEventListener('paste', handleImagePaste);
     startInputEl.addEventListener('keydown', (event) => {
       if (handleSuggestKey(event, startInputEl)) return;
-      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         submitStart();
       }
@@ -3230,7 +3307,15 @@
   if (window.ResizeObserver) {
     new ResizeObserver(() => updateMinimap()).observe(messagesEl);
   }
+  // 窗口拖大时整体等比放大（文字、间距、框一起变）：按默认大小 450×410 算宽、高两个比例取小的，最大 1.5 倍。
+  // 这是 WebKit 的标准缩放，鼠标坐标不缩放，拖动窗口的坐标换算不用改。
+  function applyUiScale() {
+    const s = Math.max(1, Math.min(window.innerWidth / 450, window.innerHeight / 410, 1.5));
+    document.body.style.zoom = String(Math.round(s * 100) / 100);
+  }
+  applyUiScale();
   window.addEventListener('resize', () => {
+    applyUiScale();
     if (popoverOpen) positionPopoverAbove(workspacePopover, workspaceAnchor, 202);
     if (metaOpen) positionPopoverAbove(metaPopover, metaAnchor, 200);
   });
@@ -3275,7 +3360,7 @@
   inputEl.addEventListener('paste', handleImagePaste);
   inputEl.addEventListener('keydown', (event) => {
     if (handleSuggestKey(event, inputEl)) return;
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       sendMessage();
       return;

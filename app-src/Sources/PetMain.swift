@@ -651,6 +651,20 @@ struct PetMain {
             print(Logic.prettyJSON(session))
             exit(0)
         }
+        // 把远程解析脚本输出的 JSON 当成 Swift 这边的数据结构解码一遍：远程工作区的对话靠这一步，
+        // 解码失败以前会被静默兑底成空会话，测试里必须单独拦住。
+        if let index = arguments.firstIndex(of: "--decode-session"), index + 1 < arguments.count {
+            let url = URL(fileURLWithPath: arguments[index + 1])
+            guard let data = try? Data(contentsOf: url) else { print("读不到文件"); exit(2) }
+            do {
+                let session = try JSONDecoder().decode(PiSessionDTO.self, from: data)
+                print("decode ok, messages=\(session.messages.count)")
+                exit(0)
+            } catch {
+                print("decode failed: \(error)")
+                exit(1)
+            }
+        }
         if arguments.first == "--dump-state" {
             let backend = Backend()
             let snapshot = backend.loadState()
